@@ -1,0 +1,3 @@
+# Configuracao embutida na imagem para evitar bind mount por caminho do host.
+FROM prom/prometheus:v3.4.1
+COPY prometheus.yml /etc/prometheus/prometheus.yml

@@ -1,0 +1,142 @@
+name: mercadoflux
+x-backend: &backend
+  PG_HOST: postgres
+  PG_PORT: 5432
+  PG_USER: ${POSTGRES_USER:-lab}
+  PG_PASSWORD: ${POSTGRES_PASSWORD:-labpass}
+  REDIS_URL: redis://redis:6379/0
+  RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-lab}:${RABBITMQ_DEFAULT_PASS:-labpass}@rabbitmq:5672/
+  LAB_TOKEN: ${LAB_TOKEN:-local-lab-token}
+services:
+  postgres:
+    build:
+      context: ./infra
+      dockerfile: Dockerfile.postgres
+    image: mercadoflux/postgres-lab:2.0
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-labpass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-lab}']
+      interval: 5s
+      retries: 25
+    restart: unless-stopped
+  db-migrate:
+    image: mercadoflux/postgres-lab:2.0
+    build:
+      context: ./infra
+      dockerfile: Dockerfile.postgres
+    entrypoint: ['sh', '-ec', 'until pg_isready -h postgres -U "$${POSTGRES_USER}"; do sleep 2; done; psql -v ON_ERROR_STOP=1 -h postgres -U "$${POSTGRES_USER}" -d postgres -f /opt/mercadoflux/migrate.sql']
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lab}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-labpass}
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: 'no'
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-lab}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-labpass}
+    ports: ['127.0.0.1:15672:15672']
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 8s
+      retries: 30
+    restart: unless-stopped
+  prometheus:
+    build:
+      context: ./infra
+      dockerfile: Dockerfile.prometheus
+    image: mercadoflux/prometheus-lab:2.0
+    ports: ['127.0.0.1:9090:9090']
+    restart: unless-stopped
+  web:
+    build: ./services/web
+    image: mercadoflux/web:2.0
+    ports: ['127.0.0.1:8080:8000']
+    environment:
+      <<: *backend
+      CATALOG_URL: http://catalog:8001
+      ORDERS_URL: http://orders:8002
+      PAYMENT_URL: http://payment:8003
+      WORKER_URL: http://worker:8005
+      SHIPPING_URL: http://shipping:8006
+      RUM_CLIENT_TOKEN: ${RUM_CLIENT_TOKEN:-}
+      RUM_APPLICATION_ID: ${RUM_APPLICATION_ID:-}
+      RUM_SITE: ${RUM_SITE:-datadoghq.com}
+    depends_on: [catalog, orders, payment, worker, shipping]
+    restart: unless-stopped
+  catalog:
+    build: ./services/catalog
+    image: mercadoflux/catalog:2.0
+    environment:
+      <<: *backend
+      PG_DB: catalogdb
+    depends_on:
+      db-migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+  orders:
+    build: ./services/orders
+    image: mercadoflux/orders:2.0
+    environment:
+      <<: *backend
+      PG_DB: ordersdb
+      CATALOG_URL: http://catalog:8001
+      PAYMENT_URL: http://payment:8003
+      SHIPPING_URL: http://shipping:8006
+    depends_on:
+      db-migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+      shipping: {condition: service_started}
+      catalog: {condition: service_started}
+      payment: {condition: service_started}
+    restart: unless-stopped
+  payment:
+    build: ./services/payment
+    image: mercadoflux/payment:2.0
+    environment:
+      <<: *backend
+      PG_DB: paymentsdb
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paymentsdb
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-lab}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-labpass}
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,prometheus
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: always
+    depends_on:
+      db-migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  shipping:
+    build: ./services/shipping
+    image: mercadoflux/shipping:2.0
+    environment:
+      <<: *backend
+      PG_DB: shippingdb
+      ASPNETCORE_ENVIRONMENT: Production
+    depends_on:
+      db-migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  worker:
+    build: ./services/worker
+    image: mercadoflux/worker:2.0
+    environment:
+      <<: *backend
+      PG_DB: ordersdb
+      SHIPPING_URL: http://shipping:8006
+    depends_on:
+      db-migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+      shipping: {condition: service_started}
+    restart: unless-stopped
+volumes:
+  pgdata:

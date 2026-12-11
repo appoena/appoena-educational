@@ -1,0 +1,67 @@
+apiVersion: datadoghq.com/v2alpha1
+kind: DatadogAgent
+metadata:
+  name: datadog
+  namespace: datadog
+spec:
+  global:
+    registry: "docker.io/datadog"
+    clusterName: "mercadoflux-lab" # INSIRA O NOME DO SEU CLUSTER
+    site: "datadoghq.com" # VERIFIQUE O SITE
+    credentials:
+      apiSecret:
+        secretName: "datadog-secret" # INSIRA O NOME DA SUA SECRET CRIADA
+        keyName: "api-key"
+    tags: # ADICIONE SUAS TAGS
+      - "env:lab"
+      - "curso:ddpu"
+      - "modulo:apm"
+    kubelet:
+      tlsVerify: false
+  features: # VERIFIQUE AS FEATURES QUE DESEJA HABILITAR
+    dogstatsd:
+      hostPortConfig:
+        enabled: true
+        hostPort: 8125
+      nonLocalTraffic: true
+      unixDomainSocketConfig:
+        enabled: true
+        path: /var/run/datadog/dsd.socket
+    clusterChecks:
+      enabled: true
+    orchestratorExplorer:
+      enabled: true
+    eventCollection:
+      collectKubernetesEvents: true
+    logCollection:
+      enabled: true
+      containerCollectAll: true
+      containerCollectUsingFiles: true
+      autoMultiLineDetection: true
+    apm:
+      enabled: true
+      unixDomainSocketConfig:
+        enabled: true
+        path: /var/run/datadog/apm.socket
+      hostPortConfig:
+        enabled: true
+        hostPort: 8126
+      instrumentation:
+        enabled: false
+        # targets:
+        #   - name: "default-target"
+        #     ddTraceVersions:
+        #       java: "1"
+        #       python: "4"
+        #       js: "6"
+        #       php: "1"
+        #       dotnet: "3"
+        #       ruby: "2"
+    liveProcessCollection:
+      enabled: true
+    admissionController:
+      enabled: true
+      mutateUnlabelled: false
+      agentCommunicationMode: socket
+      probe:
+        enabled: false

@@ -1,0 +1,606 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mercadoflux
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: mercadoflux
+data:
+  PG_HOST: postgres
+  PG_PORT: '5432'
+  PG_USER: lab
+  REDIS_URL: redis://redis:6379/0
+  CATALOG_URL: http://catalog:8001
+  PAYMENT_URL: http://payment:8003
+  ORDERS_URL: http://orders:8002
+  WORKER_URL: http://worker:8005
+  SHIPPING_URL: http://shipping:8006
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/paymentsdb
+  SPRING_DATASOURCE_USERNAME: lab
+  RUM_CLIENT_TOKEN: ''
+  RUM_APPLICATION_ID: ''
+  RUM_SITE: datadoghq.com
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: lab-secrets
+  namespace: mercadoflux
+type: Opaque
+stringData:
+  PG_PASSWORD: labpass
+  LAB_TOKEN: local-lab-token
+  RABBITMQ_URL: amqp://lab:labpass@rabbitmq:5672/
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: postgres
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:16-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5432
+          name: sql
+        resources:
+          requests:
+            cpu: 50m
+            memory: 160Mi
+          limits:
+            memory: 500Mi
+        env:
+        - name: POSTGRES_USER
+          value: lab
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: lab-secrets
+              key: PG_PASSWORD
+        volumeMounts:
+        - name: initdb
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        - name: pgdata
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: initdb
+        configMap:
+          name: postgres-init
+      - name: pgdata
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: mercadoflux
+spec:
+  selector:
+    app: postgres
+  ports:
+  - name: sql
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: redis
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 6379
+          name: redis
+        resources:
+          requests:
+            cpu: 50m
+            memory: 50Mi
+          limits:
+            memory: 350Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: mercadoflux
+spec:
+  selector:
+    app: redis
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rabbitmq
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: rabbitmq
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: rabbitmq
+        image: rabbitmq:3.13-management-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5672
+          name: amqp
+        - containerPort: 15672
+          name: management
+        resources:
+          requests:
+            cpu: 50m
+            memory: 225Mi
+          limits:
+            memory: 900Mi
+        env:
+        - name: RABBITMQ_DEFAULT_USER
+          value: lab
+        - name: RABBITMQ_DEFAULT_PASS
+          value: labpass
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: mercadoflux
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+  - name: amqp
+    port: 5672
+    targetPort: 5672
+  - name: management
+    port: 15672
+    targetPort: 15672
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: prometheus
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: prometheus
+        image: prom/prometheus:v3.4.1
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 9090
+          name: ui
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 600Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/prometheus/prometheus.yml
+          subPath: prometheus.yml
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: prometheus-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: mercadoflux
+spec:
+  selector:
+    app: prometheus
+  ports:
+  - name: ui
+    port: 9090
+    targetPort: 9090
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: mercadoflux
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: migration
+        image: postgres:16-alpine
+        command:
+        - sh
+        - -ec
+        - until pg_isready -h postgres -U lab; do sleep 2; done; psql -v ON_ERROR_STOP=1
+          -h postgres -U lab -d postgres -f /scripts/migrate.sql
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: lab-secrets
+              key: PG_PASSWORD
+        volumeMounts:
+        - name: script
+          mountPath: /scripts
+          readOnly: true
+      volumes:
+      - name: script
+        configMap:
+          name: db-migration
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: web
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: web
+        image: mercadoflux/web:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+          name: http
+        resources:
+          requests:
+            cpu: 50m
+            memory: 90Mi
+          limits:
+            memory: 350Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env: []
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: mercadoflux
+spec:
+  selector:
+    app: web
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: catalog
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: catalog
+        image: mercadoflux/catalog:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8001
+          name: http
+        resources:
+          requests:
+            cpu: 50m
+            memory: 70Mi
+          limits:
+            memory: 350Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env: []
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8001
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog
+  namespace: mercadoflux
+spec:
+  selector:
+    app: catalog
+  ports:
+  - name: http
+    port: 8001
+    targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: orders
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: orders
+        image: mercadoflux/orders:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8002
+          name: http
+        resources:
+          requests:
+            cpu: 50m
+            memory: 200Mi
+          limits:
+            memory: 550Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env: []
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8002
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: mercadoflux
+spec:
+  selector:
+    app: orders
+  ports:
+  - name: http
+    port: 8002
+    targetPort: 8002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: payment
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: payment
+        image: mercadoflux/payment:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8003
+          name: http
+        resources:
+          requests:
+            cpu: 50m
+            memory: 400Mi
+          limits:
+            memory: 900Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env:
+        - name: SPRING_DATASOURCE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: lab-secrets
+              key: PG_PASSWORD
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8003
+          initialDelaySeconds: 30
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+  namespace: mercadoflux
+spec:
+  selector:
+    app: payment
+  ports:
+  - name: http
+    port: 8003
+    targetPort: 8003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shipping
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: shipping
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: shipping
+        image: mercadoflux/shipping:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8006
+          name: http
+        resources:
+          requests:
+            cpu: 50m
+            memory: 160Mi
+          limits:
+            memory: 600Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env: []
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8006
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shipping
+  namespace: mercadoflux
+spec:
+  selector:
+    app: shipping
+  ports:
+  - name: http
+    port: 8006
+    targetPort: 8006
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: mercadoflux
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &id001
+      app: worker
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      containers:
+      - name: worker
+        image: mercadoflux/worker:2.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8005
+          name: admin
+        - containerPort: 9091
+          name: metrics
+        resources:
+          requests:
+            cpu: 50m
+            memory: 70Mi
+          limits:
+            memory: 350Mi
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: lab-secrets
+        env: []
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8005
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  namespace: mercadoflux
+spec:
+  selector:
+    app: worker
+  ports:
+  - name: admin
+    port: 8005
+    targetPort: 8005
+  - name: metrics
+    port: 9091
+    targetPort: 9091

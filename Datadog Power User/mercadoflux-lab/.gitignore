@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+node_modules/
+target/
+*.tar
+.idea/
+.vscode/
+
+__pycache__/
+*.pyc

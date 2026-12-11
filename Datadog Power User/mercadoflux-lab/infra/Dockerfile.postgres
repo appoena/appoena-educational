@@ -1,0 +1,6 @@
+# Configuracao embutida na imagem para evitar bind mount por caminho do host.
+# Atenção: init.sql é executado pelo entrypoint apenas quando PGDATA está vazio.
+FROM postgres:16-alpine
+COPY init.sql /docker-entrypoint-initdb.d/init.sql
+
+COPY migrate.sql /opt/mercadoflux/migrate.sql

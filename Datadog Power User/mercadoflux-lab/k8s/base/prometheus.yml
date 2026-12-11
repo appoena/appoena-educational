@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 10s
+scrape_configs:
+  - job_name: mercadoflux-web
+    static_configs: [{targets: ['web:8000']}]
+    metrics_path: /metrics
+  - job_name: mercadoflux-catalog
+    static_configs: [{targets: ['catalog:8001']}]
+  - job_name: mercadoflux-orders
+    static_configs: [{targets: ['orders:8002']}]
+  - job_name: mercadoflux-payment
+    static_configs: [{targets: ['payment:8003']}]
+  - job_name: mercadoflux-worker
+    static_configs: [{targets: ['worker:9091']}]
+  - job_name: mercadoflux-shipping
+    static_configs: [{targets: ['shipping:8006']}]
